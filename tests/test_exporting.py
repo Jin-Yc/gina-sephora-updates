@@ -3,6 +3,7 @@ from io import BytesIO
 import unittest
 
 from openpyxl import load_workbook
+import pandas as pd
 
 from gina_sephora.data_io.exporting import details_to_excel
 from gina_sephora.data_io.validation import validate_uploads
@@ -13,6 +14,25 @@ from tests.test_dm_inventory import fixture
 
 
 class CDCStockExportTests(unittest.TestCase):
+    def test_excel_shows_only_the_largest_confirmed_cdc_shipment(self):
+        details = pd.DataFrame([
+            ["CDC2", 1_256, 0, 12, 1_244],  # The non-preferred warehouse shipped most.
+            ["CDC5", 12, 6, 6, 0],        # Prefer the store's CDC when tied.
+            ["CDC5", 12, 0, 6, 6],        # Otherwise use the smallest CDC number.
+            ["CDC2", 0, 0, 0, 0],
+            ["CDC2", None, None, None, None],
+        ], columns=["优先 CDC", "实际出库量", "CDC5 出库", "CDC2 出库", "CDC3 出库"])
+        book = load_workbook(BytesIO(details_to_excel(details)))
+        try:
+            sheet = book.active
+            headers, *rows = list(sheet.values)
+            self.assertEqual(("优先 CDC", "实际出库量", "CDC出库明细"), headers)
+            self.assertEqual(["CDC3：1,244", "CDC5：6", "CDC2：6", None, None], [row[2] for row in rows])
+            self.assertEqual([1_256, 12, 12, 0, None], [row[1] for row in rows])
+            self.assertEqual({"Calibri"}, {cell.font.name for row in sheet.iter_rows() for cell in row})
+        finally:
+            book.close()
+
     def test_new_stock_uses_original_stock_before_dm_or_warehouse_limits(self):
         from gina_sephora.domain.adjustments import WarehouseLimit
 

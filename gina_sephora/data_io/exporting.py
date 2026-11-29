@@ -1,5 +1,7 @@
 """Create a portable Excel download from the complete allocation details."""
 from io import BytesIO
+from itertools import repeat
+import re
 
 import pandas as pd
 from openpyxl import Workbook
@@ -7,9 +9,35 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 
+def _summarize_cdc_shipments(details: pd.DataFrame) -> pd.DataFrame:
+    shipment_columns = [column for column in details if re.fullmatch(r"CDC\d+ 出库", column)]
+    if not shipment_columns:
+        return details
+
+    first_column = list(details.columns).index(shipment_columns[0])
+    shipment_columns.sort(key=lambda column: int(column.removesuffix(" 出库")[3:]))
+    warehouses = [column.removesuffix(" 出库") for column in shipment_columns]
+    preferred_cdcs = details["优先 CDC"] if "优先 CDC" in details else repeat(None)
+    summaries = []
+    for preferred, quantities in zip(preferred_cdcs, details[shipment_columns].itertuples(index=False, name=None)):
+        # An incomplete row cannot establish which warehouse shipped the most.
+        if any(pd.isna(quantity) for quantity in quantities):
+            summaries.append(None)
+            continue
+        preferred_warehouse = str(preferred)
+        warehouse, quantity = max(zip(warehouses, quantities),
+                                  key=lambda shipment: (shipment[1], shipment[0] == preferred_warehouse))
+        summaries.append(f"{warehouse}：{int(quantity):,}" if quantity > 0 else None)
+
+    export_details = details.drop(columns=shipment_columns)
+    export_details.insert(first_column, "CDC出库明细", summaries)
+    return export_details
+
+
 def details_to_excel(details: pd.DataFrame) -> bytes:
     if len(details) > 1_048_575 or len(details.columns) > 16_384:
         raise ValueError("明细数量超出单个 Excel 工作表的容量，请减少本次分货范围。")
+    details = _summarize_cdc_shipments(details)
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "门店分货与CDC明细"
@@ -41,9 +69,11 @@ def details_to_excel(details: pd.DataFrame) -> bytes:
             elif column in {"Sales qty", "有效门店总销量", "理论分货量"}:
                 cell.number_format = "0.####"
 
+    # Body cells use openpyxl's default Calibri font.
+    header_font = Font(name="Calibri", bold=True, color="FFFFFF")
     header_fill = PatternFill("solid", fgColor="24476B")
     for cell in sheet[1]:
-        cell.font = Font(name="微软雅黑", bold=True, color="FFFFFF")
+        cell.font = header_font
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     sheet.row_dimensions[1].height = 32
