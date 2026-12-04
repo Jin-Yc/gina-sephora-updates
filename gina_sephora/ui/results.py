@@ -60,4 +60,4 @@ def render_results(mode: AllocationMode, state: PageState) -> None:
                    "兼容列“DM 加量”表示已包含在实际出库中的 DM 实际数量，不可再次相加。"
                    if mode == NEW_STOCK else
                    "导出包含各店需求公式字段、自动及实际比例、目标量、比例缩减、实际出库、CDC 缺货和缺失数据状态。")
-        st.caption("Excel 的“CDC出库明细”显示每行出库量最大的 CDC 及该仓数量。")
+        st.caption("Excel 的“CDC出库明细”显示每行出库量最大的仓库编号。")

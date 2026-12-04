@@ -27,7 +27,7 @@ def _summarize_cdc_shipments(details: pd.DataFrame) -> pd.DataFrame:
         preferred_warehouse = str(preferred)
         warehouse, quantity = max(zip(warehouses, quantities),
                                   key=lambda shipment: (shipment[1], shipment[0] == preferred_warehouse))
-        summaries.append(f"{warehouse}：{int(quantity):,}" if quantity > 0 else None)
+        summaries.append(warehouse if quantity > 0 else None)
 
     export_details = details.drop(columns=shipment_columns)
     export_details.insert(first_column, "CDC出库明细", summaries)
@@ -43,6 +43,7 @@ def details_to_excel(details: pd.DataFrame) -> bytes:
     sheet.title = "门店分货与CDC明细"
     columns = list(details.columns)
     sheet.append(columns)
+    body_font = Font(name="Calibri", size=11)
     integer_columns = {"allocation", "实际出库量", "缺货量", "调货数量", "基础 allocation",
                        "SKU DM", "门店 DM", "DM 加量", "最终分配量", "DM 需求", "DM 实际出库", "常规实际出库"}
     integer_columns.update(column for column in columns if column.endswith(" 出库"))
@@ -55,6 +56,7 @@ def details_to_excel(details: pd.DataFrame) -> bytes:
             elif hasattr(value, "item"):
                 value = value.item()
             cell = sheet.cell(row_number, column_number, value)
+            cell.font = body_font
             if isinstance(value, str):
                 # Keep identifiers/leading zeroes and literal text, including strings
                 # beginning with '='. User data must not become an Excel formula.
@@ -69,8 +71,7 @@ def details_to_excel(details: pd.DataFrame) -> bytes:
             elif column in {"Sales qty", "有效门店总销量", "理论分货量"}:
                 cell.number_format = "0.####"
 
-    # Body cells use openpyxl's default Calibri font.
-    header_font = Font(name="Calibri", bold=True, color="FFFFFF")
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
     header_fill = PatternFill("solid", fgColor="24476B")
     for cell in sheet[1]:
         cell.font = header_font

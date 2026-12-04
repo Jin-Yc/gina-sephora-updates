@@ -27,9 +27,12 @@ class CDCStockExportTests(unittest.TestCase):
             sheet = book.active
             headers, *rows = list(sheet.values)
             self.assertEqual(("优先 CDC", "实际出库量", "CDC出库明细"), headers)
-            self.assertEqual(["CDC3：1,244", "CDC5：6", "CDC2：6", None, None], [row[2] for row in rows])
+            self.assertEqual(["CDC3", "CDC5", "CDC2", None, None], [row[2] for row in rows])
             self.assertEqual([1_256, 12, 12, 0, None], [row[1] for row in rows])
-            self.assertEqual({"Calibri"}, {cell.font.name for row in sheet.iter_rows() for cell in row})
+            self.assertEqual({("Calibri", 11, None)},
+                             {(cell.font.name, cell.font.sz, cell.font.scheme)
+                              for row in sheet.iter_rows() for cell in row})
+            self.assertTrue(all(cell.font.bold for cell in sheet[1]))
         finally:
             book.close()
 
