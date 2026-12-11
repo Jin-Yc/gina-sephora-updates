@@ -54,7 +54,7 @@ def render_uploads(mode: AllocationMode) -> None:
     left, right = st.columns(2)
     for column, kind, heading, label, help_text in (
         (left, "master", "1. 库存与门店清单", "选择 SKU & Store List 文件",
-         "需要包含 SKU 和 Store list 两个工作表，文件名可以自行命名。"),
+         "需要包含 SKU 和 Store list 两个工作表。SKU 的 CDC 库存留空按 0，Total QTY 仍须填写并等于各仓库存之和。"),
         (right, "sales", "2. 门店销售数据", "选择门店销售文件",
          "需要包含 Material、Store、Sales qty。支持系统导出的 .xls 文本表格。" if mode == NEW_STOCK else
          "需要 Material、Store、Mini、Sales qty、Total Stock、Order Quantity；支持系统导出的 .xls 文本表格。"),

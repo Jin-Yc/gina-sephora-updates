@@ -102,14 +102,20 @@ def _check_unique(data, column, title, result):
         result.errors.append(f"{title}的 {column} 有重复值，原表第 {_rows(duplicates)} 行。")
 
 
-def _check_numbers(data, columns, title, result, *, inventory=False):
+def _check_numbers(data, columns, title, result, *, inventory=False, blank_as_zero=False):
     for column in columns:
-        values = pd.to_numeric(data[column], errors="coerce")
+        source = data[column]
+        if blank_as_zero:
+            # Excel blanks arrive as empty strings, while spreadsheet errors arrive as NaN.
+            blank = source.map(lambda value: isinstance(value, str) and not value.strip())
+            source = source.mask(blank, 0)
+        values = pd.to_numeric(source, errors="coerce")
         invalid = values.isna() | values.isin([float("inf"), float("-inf")])
         invalid |= data[column].map(lambda value: isinstance(value, bool))
         if invalid.any():
+            blank_rule = "空白按 0" if blank_as_zero else "空白不视为 0"
             result.errors.append(
-                f"{title}的 {column} 必须填写有效数字（空白不视为 0），原表第 {_rows(invalid)} 行。"
+                f"{title}的 {column} 必须填写有效数字（{blank_rule}），原表第 {_rows(invalid)} 行。"
             )
         negative = ~invalid & values.lt(0)
         fractional = ~invalid & values.mod(1).ne(0)
@@ -181,7 +187,8 @@ def _validate_master(data: bytes, result: ValidationResult, *, use_benchmark=Fal
                     if use_benchmark:
                         _check_ids(sku, ["benchmark"], "SKU", result)
                 quantities = ["Total QTY", *result.warehouses]
-                _check_numbers(sku, quantities, "SKU", result, inventory=True)
+                _check_numbers(sku, ["Total QTY"], "SKU", result, inventory=True)
+                _check_numbers(sku, result.warehouses, "SKU", result, inventory=True, blank_as_zero=True)
                 valid = sku[quantities].notna().all(axis=1)
                 mismatch = valid & sku["Total QTY"].ne(sku[result.warehouses].sum(axis=1))
                 if mismatch.any():
