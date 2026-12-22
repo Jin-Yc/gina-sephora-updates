@@ -50,6 +50,29 @@ class PlatformTests(unittest.TestCase):
         self.app.switch_page(f"gina_sephora/app_pages/{page}.py").run()
         self.assertHealthy()
 
+    def test_mini_default_export_and_legacy_files(self):
+        self.assertTrue(self.app.checkbox(key="new_stock_use_mini").value)
+        self.upload("new")
+        self.app.button(key="new_stock_check").click().run()
+        self.assertIn("Mini", " ".join(item.value for item in self.app.error))
+        self.sales = b"Material\tStore\tSales qty\tMini\nMAT\t001\t1\t2\nMAT\t002\t0\t3"
+        self.app.file_uploader[1].clear().run()
+        self.app.file_uploader[1].upload("mini.xls", self.sales).run()
+        self.app.button(key="new_stock_check").click().run()
+        self.assertHealthy()
+        state = self.app.session_state["new_stock_page_state"]
+        self.assertEqual([7, 3, 0], state.allocation.details["实际出库量"].tolist())
+        book = load_workbook(BytesIO(state.excel), read_only=True)
+        header, *rows = book.active.values
+        self.assertEqual([2, 3, 0], [row[header.index("Mini 实际出库")] for row in rows])
+        book.close()
+        self.app.checkbox(key="new_stock_use_mini").uncheck().run()
+        self.assertIsNone(state.excel)
+        self.assertIsNone(state.allocation)
+        self.switch("existing_stock")
+        self.switch("new_stock")
+        self.assertFalse(self.app.checkbox(key="new_stock_use_mini").value)
+
     def test_shared_layout_and_independent_options(self):
         upload_labels = [widget.label for widget in self.app.file_uploader]
         self.app.checkbox(key="new_stock_use_benchmark").check().run()
@@ -86,6 +109,7 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual([8, 10], state.allocation.summary["目标量合计"].tolist())
 
     def test_files_results_and_export_survive_switch_without_recalculation(self):
+        self.app.checkbox(key="new_stock_use_mini").uncheck().run()
         self.upload("new")
         self.app.checkbox(key="new_stock_use_benchmark").check().run()
         self.app.checkbox(key="new_stock_use_dm").check().run()
@@ -124,6 +148,7 @@ class PlatformTests(unittest.TestCase):
         self.upload("existing")
         self.app.button(key="existing_stock_check").click().run()
         self.switch("new_stock")
+        self.app.checkbox(key="new_stock_use_mini").uncheck().run()
         self.upload("new")
         self.app.button(key="new_stock_check").click().run()
         self.app.checkbox(key="new_stock_use_dm").check().run()

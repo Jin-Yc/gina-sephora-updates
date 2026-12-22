@@ -1,5 +1,6 @@
 """SOB, exact integer targets, and warehouse dispatch; independent of the UI."""
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Callable
 
@@ -19,8 +20,11 @@ class AllocationResult:
     notices: list[str] = field(default_factory=list)
 
 
-class DMAllocationError(ValueError):
-    """Confirmed inability to satisfy all mandatory DM demand for a SKU."""
+class ReservationError(ValueError):
+    """Confirmed inability to satisfy mandatory per-store reservations."""
+
+
+DMAllocationError = ReservationError  # Backward-compatible exception name.
 
 
 def integer_targets(weights: dict[str, Fraction], stock: int) -> dict[str, int]:
@@ -61,7 +65,7 @@ def dispatch_warehouses(
            for store, value in minimums.items()):
         raise ValueError("门店最低出库量必须为非负整数，且不得超过目标量。")
     if sum(minimums.values()) > sum(stocks.values()):
-        raise DMAllocationError("可分配库存不足以满足全部 DM 需求，该 SKU 暂停分配。")
+        raise ReservationError("可分配库存不足以满足全部门店预留量，该 SKU 暂停分配。")
     stores = sorted(store for store, qty in targets.items() if qty > 0)
     warehouses = sorted(stocks)
     if not stores:
@@ -129,7 +133,7 @@ def dispatch_warehouses(
 
     first = solve(-total_objective)
     if first.status == 2 and any(minimums.values()):
-        raise DMAllocationError("CDC 出库限制下无法满足全部 DM 需求，该 SKU 暂停分配。")
+        raise ReservationError("CDC 出库限制下无法满足全部门店预留量，该 SKU 暂停分配。")
     if first.x is None or (not first.success and
                            round(total_objective @ first.x) != sum(targets.values())):
         raise ValueError("CDC 出库计算未完成，暂不能确认出库或缺货数量，请重试。")
@@ -164,7 +168,7 @@ def dispatch_warehouses(
     if (shipments.sum(axis=1) > quantities).any() or shipments.sum() != shipped_total:
         raise ValueError("CDC 出库结果校验失败：目标数量约束不满足。")
     if any(shipments[i].sum() < minimums.get(store, 0) for i, store in enumerate(stores)):
-        raise ValueError("CDC 出库结果校验失败：DM 最低出库量未满足。")
+        raise ValueError("CDC 出库结果校验失败：门店最低出库量未满足。")
     for i, store in enumerate(stores):
         donors = [j for j, warehouse in enumerate(warehouses)
                   if warehouse != preferred[store] and shipments[i, j] > 0]
@@ -175,11 +179,35 @@ def dispatch_warehouses(
             for i, store in enumerate(stores)}, notices
 
 
+def _mini_requirements(sales, materials, stores):
+    """Read one minimum per actual material/store, independently of SOB."""
+    if "Mini" not in sales:
+        raise ValueError("启用 Mini 时销售文件须包含 Mini 列。旧文件可关闭 Mini 预留。")
+    rows = sales.loc[sales["Material"].isin(materials) & sales["Store"].isin(stores),
+                     ["Material", "Store", "Mini"]]
+    amounts, issues, blanks = {}, {}, {}
+    for material, store, raw in rows.itertuples(index=False, name=None):
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            blanks.setdefault(material, set()).add(store)
+            raw = 0
+        try:
+            value = Decimal(str(raw).strip())
+            if not value.is_finite() or value < 0 or value != value.to_integral_value() or value > 2**53 - 1:
+                raise ValueError
+        except (ValueError, InvalidOperation):
+            issues.setdefault(material, {})[store] = "须填写非负整数"
+            continue
+        by_store = amounts.setdefault(material, {})
+        if by_store.setdefault(store, int(value)) != value:
+            issues.setdefault(material, {})[store] = "重复值不一致"
+    return amounts, issues, blanks
+
+
 def calculate_allocation(
     sku: pd.DataFrame, stores: pd.DataFrame, sales: pd.DataFrame,
     warehouses: list[str],
     on_progress: Callable[[int, int, str], None] | None = None,
-    *, use_benchmark: bool = False, use_dm: bool = False, warehouse_limits=None,
+    *, use_benchmark: bool = False, use_dm: bool = False, use_mini: bool = False, warehouse_limits=None,
 ) -> AllocationResult:
     """Input tables must have passed validation.validate_uploads()."""
     if sku["Material"].duplicated().any() or stores["store"].duplicated().any():
@@ -206,6 +234,9 @@ def calculate_allocation(
     if duplicate_sales:
         notices.append("同一 SKU、同一门店的多条销售记录已按销量相加用于计算 SOB，请确认原始记录没有重复导入。")
 
+    mini_by_material, mini_issues, mini_blanks = (
+        _mini_requirements(sales, sku["Material"], store_ids) if use_mini else ({}, {}, {})
+    )
     dm_by_material = dm_requirements(sku, ordered_stores, enabled=use_dm)
     for number, (_, item) in enumerate(sku.iterrows(), start=1):
         material = item["Material"]
@@ -216,48 +247,69 @@ def calculate_allocation(
         stock, original_stock = sum(stocks.values()), sum(original_stocks.values())
         dm_targets = dm_by_material[material]
         dm_total = sum(dm_targets.values())
-        regular_stock = max(0, stock - dm_total)
+        mini = mini_by_material.get(material, {})
+        issues = mini_issues.get(material, {})
+        if use_mini:
+            missing = set(store_ids) - mini.keys() - issues.keys()
+            blanks = mini_blanks.get(material, set())
+            if missing or blanks:
+                examples = "、".join(sorted(missing | blanks)[:8])
+                notices.append(f"{sku_label} 缺少记录 {len(missing)} 店，Mini 空白 {len(blanks)} 店，"
+                               f"缺失值按 0 处理（店号示例：{examples}）。")
+        mini_targets = {store: mini.get(store, 0) for store in store_ids}
+        mini_total = sum(mini_targets.values())
+        reserved = {store: dm_targets[store] + mini_targets[store] for store in store_ids}
+        reserved_total = dm_total + mini_total
+        regular_stock = max(0, stock - reserved_total)
         weights = {store: weights_by_sku.get(sales_material, {}).get(store, Fraction()) for store in store_ids}
         total = sum(weights.values(), Fraction())
         negative = any(value < 0 for value in weights.values())
         can_calculate = total > 0 and not negative
         paused = None
-        if negative:
+        if issues:
+            paused = "Mini 数据异常，暂停分配"
+            examples = "、".join(f"{store}（{reason}）" for store, reason in sorted(issues.items())[:8])
+            notices.append(f"{sku_label} 有 {len(issues)} 家门店 Mini 数据异常：{examples}，整个 SKU 暂停分配。")
+        elif negative:
             paused = "负销量待确认"
-            notices.append(f"{sku_label} 存在汇总后为负的门店销量，暂停整个 SKU（包括 DM），请先确认。")
+            notices.append(f"{sku_label} 存在汇总后为负的门店销量，暂停整个 SKU（包括所有预留量），请先确认。")
         elif dm_total > stock:
             paused = "DM 库存不足，暂停分配"
             notices.append(f"{sku_label} 可分配库存 {stock:,}，DM 需求 {dm_total:,}，无法全部满足，整个 SKU 暂停分配。")
+        elif reserved_total > stock:
+            paused = "Mini 库存不足，暂停分配"
+            notices.append(f"{sku_label} 可分配库存 {stock:,}，DM 需求 {dm_total:,}，Mini 需求 {mini_total:,}，"
+                           f"还差 {reserved_total - stock:,} 件，整个 SKU 暂停分配。")
         elif total == 0:
             notices.append(f"{sku_label} 有效销量合计为 0，常规库存暂不分配。" +
-                           ("DM 仍从库存优先分配。" if dm_total else ""))
+                           ("仅安排门店预留量。" if reserved_total else ""))
         targets = integer_targets(weights, regular_stock) if can_calculate and not paused else {}
-        combined = {store: targets.get(store, 0) + dm_targets[store] for store in store_ids}
+        combined = {store: targets.get(store, 0) + reserved[store] for store in store_ids}
         shipments, dispatch_error, dispatch_notices = {}, None, []
         if not paused and any(combined.values()):
             try:
-                # Joint dispatch preserves the one-other-CDC limit across both purposes.
+                # Joint dispatch preserves the one-other-CDC limit across all purposes.
                 shipments, dispatch_notices = dispatch_warehouses(
-                    combined, preferred, stocks, minimums=dm_targets if dm_total else None,
+                    combined, preferred, stocks, minimums=reserved if reserved_total else None,
                 )
-            except DMAllocationError as error:
-                paused = "DM 出库受限，暂停分配"
+            except ReservationError as error:
+                paused = "预留量出库受限，暂停分配" if mini_total else "DM 出库受限，暂停分配"
                 notices.append(f"{sku_label}：{error}")
             except ValueError as error:
                 dispatch_error = str(error)
                 notices.append(f"{sku_label}：{dispatch_error}")
         notices.extend(f"{sku_label}：{notice}" for notice in dispatch_notices)
         actual_by_warehouse = {warehouse: 0 for warehouse in warehouses}
-        regular_shipped, dm_shipped = 0, 0
+        regular_shipped, dm_shipped, mini_shipped = 0, 0, 0
         for store in store_ids:
             new, dm_demand = store in new_ids, dm_targets[store]
             base_target = targets.get(store) if can_calculate and not paused else None
             planned = combined[store]
-            base_allocation = -10 if new else base_target
-            if new:
+            base_allocation = -10 if new and not paused else base_target
+            if new and not paused:
                 target = -10
-            elif not paused and (can_calculate or dm_demand):
-                target = (base_target or 0) + dm_demand
+            elif not paused and (can_calculate or reserved[store]):
+                target = planned
             else:
                 target = None
             pending = bool(dispatch_error and planned > 0)
@@ -265,7 +317,8 @@ def calculate_allocation(
                              for warehouse in warehouses}
             actual = None if pending else sum(value for value in warehouse_qty.values() if value is not None)
             actual_dm = None if pending and dm_demand else (0 if paused else dm_demand)
-            normal_actual = actual - actual_dm if actual is not None and actual_dm is not None else None
+            actual_mini = None if pending and mini_targets[store] else (0 if paused else mini_targets[store])
+            normal_actual = None if actual is None else (0 if paused else actual - reserved[store])
             if paused:
                 status = paused
             elif pending:
@@ -273,7 +326,7 @@ def calculate_allocation(
             elif new:
                 status = "新店／无历史销售记录"
             elif not can_calculate:
-                status = "无有效销量，常规库存暂不分配" if dm_demand else "无有效销量，暂不分配"
+                status = "无有效销量，常规库存暂不分配" if reserved[store] else "无有效销量，暂不分配"
             elif planned == 0:
                 status = ("旧店 benchmark 无销量" if use_benchmark else "旧店该 SKU 无销量") if weights[store] == 0 else "取整后为 0"
             else:
@@ -285,7 +338,10 @@ def calculate_allocation(
                 status = "跨仓调货"
             if actual_dm and not paused:
                 status += f"；DM 已出库 {actual_dm}"
-            shortage = planned - actual if actual is not None and not paused and (new or can_calculate or dm_demand) else None
+            if actual_mini:
+                status += f"；Mini 已出库 {actual_mini}"
+                mini_shipped += actual_mini
+            shortage = planned - actual if actual is not None and not paused and (new or can_calculate or reserved[store]) else None
             for warehouse, quantity in warehouse_qty.items():
                 if quantity is not None:
                     actual_by_warehouse[warehouse] += quantity
@@ -309,12 +365,14 @@ def calculate_allocation(
                 "基础状态": base_status, "状态": status,
                 "最终分配量": None if paused or pending else actual,
             }
+            if use_mini:
+                row.update({"Mini 需求": None if store in issues else mini_targets[store], "Mini 实际出库": actual_mini})
             row.update({f"{warehouse} 出库": quantity for warehouse, quantity in warehouse_qty.items()})
             details.append(row)
         shipped = sum(actual_by_warehouse.values())
         combined_total = sum(combined.values())
         # Paused SKUs have confirmed zero shipments and retain all stock. Pending
-        # optimization results remain blank; neither state publishes partial DM.
+        # optimization results remain blank; neither state publishes partial reservations.
         entry = {
             "Material": material, "benchmark": item.get("benchmark", ""),
             "销量来源货号": sales_material, "分货依据": source_column,
@@ -322,23 +380,25 @@ def calculate_allocation(
             "限制预留库存": original_stock - stock, "常规可分配库存": None if paused else regular_stock,
             "有效门店总销量": float(total), "SOB 合计": 1.0 if can_calculate else None,
             "目标量合计（不含 -10）": sum(targets.values()) if can_calculate and not paused else None,
-            "DM 需求合计": dm_total, "含 DM 目标量合计": None if paused else combined_total,
+            "DM 需求合计": dm_total, ("含 DM 和 Mini 目标量合计" if use_mini else "含 DM 目标量合计"): None if paused else combined_total,
             "常规实际出库合计": None if dispatch_error else regular_shipped,
             "DM 实际出库合计": None if dispatch_error else dm_shipped,
             "实际出库合计": None if dispatch_error else shipped,
-            "缺货量合计": None if dispatch_error or paused or not (can_calculate or dm_total) else combined_total - shipped,
+            "缺货量合计": None if dispatch_error or paused or not (can_calculate or reserved_total) else combined_total - shipped,
             "剩余库存": None if dispatch_error else original_stock - shipped,
             "最终分配量合计": None if dispatch_error or paused else shipped,
             "状态": paused or ("出库待确认" if dispatch_error else
                               "存在缺货" if shipped < combined_total else
-                              "无有效销量，常规库存暂不分配" if not can_calculate and dm_total else
+                              "无有效销量，常规库存暂不分配" if not can_calculate and reserved_total else
                               "无有效销量，暂不分配" if not can_calculate else "分配完成"),
         }
+        if use_mini:
+            entry.update({"Mini 需求合计": None if issues else mini_total, "Mini 实际出库合计": None if dispatch_error else mini_shipped})
         entry.update({f"{warehouse} 剩余": None if dispatch_error else original_stocks[warehouse] - actual_by_warehouse[warehouse]
                       for warehouse in warehouses})
         summary.append(entry)
         if not paused and not dispatch_error and shipped < combined_total:
-            notices.append(f"{sku_label} 已保障 DM，受每店最多一个其他 CDC 限制，仍有 {combined_total - shipped} 件常规目标未满足。")
+            notices.append(f"{sku_label} 已满足门店预留量，受每店最多一个其他 CDC 限制，仍有 {combined_total - shipped} 件常规目标未满足。")
         if on_progress:
             on_progress(number, len(sku), material)
     details, summary = apply_dm_adjustment(

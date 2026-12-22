@@ -26,6 +26,10 @@ def build_percentage_table(plan: ExistingStockPlan, percentages: dict[str, float
     table = table[["Material", "商品名称", *plan.warehouses, "总库存", "需求量合计",
                    STORE_RECORDS_COLUMN, "自动比例"]]
     table["自动比例"] *= 100
+    table["手动上限"] = [
+        manual_cap_percent(int(stock), int(demand))
+        for stock, demand in zip(table["总库存"], table["需求量合计"])
+    ]
     table[MANUAL_COLUMN] = pd.Series(
         [percentages.get(material, float("nan")) for material in table["Material"]],
         index=table.index, dtype="float64",
@@ -92,7 +96,7 @@ def render_existing_stock_controls() -> bool:
     if plan is None:
         return False
     st.subheader("3. 各 item 库存、需求与分配比例")
-    st.caption("每行一个 item，仅最后一列“手动比例（%）”可编辑：填 70 表示 70%，填 0 暂不分配，"
+    st.caption("每行一个 item，仅最后一列“手动比例（%）”可编辑：填 120 表示按需求的 120% 分货，填 0 暂不分配，"
                "留空使用自动比例。可连续编辑或复制粘贴多个 item；更改后请重新计算分货。")
     key = f"existing_stock_percentages_{state.input_revision}_{state.percentage_editor_revision}"
     if state.percentage_table is None:
@@ -107,16 +111,15 @@ def render_existing_stock_controls() -> bool:
         state.percentage_table.copy(), key=key, hide_index=True, width="stretch", num_rows="fixed",
         disabled=[column for column in state.percentage_table.columns if column != MANUAL_COLUMN],
         column_config={
-            **numeric_column_config(state.percentage_table, scaled_percentages={"自动比例", MANUAL_COLUMN}),
+            **numeric_column_config(state.percentage_table, scaled_percentages={"自动比例", "手动上限", MANUAL_COLUMN}),
             "Material": st.column_config.TextColumn("Item / Material", pinned=True),
             "商品名称": st.column_config.TextColumn(width="medium"),
             "需求量合计": st.column_config.NumberColumn("已知需求量", format=INTEGER_FORMAT),
             STORE_RECORDS_COLUMN: st.column_config.TextColumn(
                 help="左侧是需求记录完整的门店数，右侧是缺少需求记录的门店数。", alignment="right"),
-            "自动比例": st.column_config.NumberColumn("自动比例上限", format=SCALED_PERCENT_FORMAT),
             MANUAL_COLUMN: st.column_config.NumberColumn(
-                MANUAL_COLUMN, min_value=0.0, max_value=100.0, step=0.01, format=SCALED_PERCENT_FORMAT,
-                help="留空使用自动比例；输入 70 表示 70%。实际值不能超过该行自动比例上限，超出后回退并提示。",
+                MANUAL_COLUMN, min_value=0.0, max_value=200.0, step=0.01, format=SCALED_PERCENT_FORMAT,
+                help="留空使用自动比例；输入 70 表示 70%。实际值不能超过该行手动上限，超出后回退并提示。",
             ),
         },
         alt="按 item 查看库存、需求和自动比例，并编辑最后一列的手动比例",
@@ -136,6 +139,6 @@ def render_existing_stock_controls() -> bool:
     if state.ratio_notice:
         st.warning(state.ratio_notice)
     st.caption("自动比例只根据记录完整门店的需求计算；门店记录列按“完整 / 缺失”显示。"
-               "手动值范围为 0–该行自动上限，精确到 0.01 个百分点；留空时保留完整自动比例。")
+               "手动值范围为 0–该行手动上限（最高 200%），精确到 0.01 个百分点；留空时保留完整自动比例。")
     render_store_details(plan, state.input_revision)
     return st.button("计算现货分货", key="existing_stock_calculate", type="primary")

@@ -23,15 +23,19 @@ def automatic_ratio(stock: int, demand: int) -> Fraction:
     return min(Fraction(1), Fraction(stock, demand)) if demand > 0 else Fraction(1)
 
 
+def manual_ratio_limit(stock: int, demand: int) -> Fraction:
+    return min(Fraction(2), Fraction(stock, demand)) if demand > 0 else Fraction(0)
+
+
 def manual_cap_percent(stock: int, demand: int) -> float:
     """Manual UI uses 0.01 percentage-point steps; never round its cap up."""
-    value = automatic_ratio(stock, demand) * 10_000
+    value = manual_ratio_limit(stock, demand) * 10_000
     return (value.numerator // value.denominator) / 100
 
 
 def demand_targets(demands: dict[str, int], ratio: Fraction) -> dict[str, int]:
-    if ratio < 0 or ratio > 1 or any(value < 0 for value in demands.values()):
-        raise ValueError("需求必须非负，分配比例必须在 0–100% 内。")
+    if ratio < 0 or ratio > 2 or any(value < 0 for value in demands.values()):
+        raise ValueError("需求必须非负，分配比例必须在 0–200% 内。")
     quotas = {store: demand * ratio for store, demand in demands.items()}
     targets = {store: value.numerator // value.denominator for store, value in quotas.items()}
     total = sum(quotas.values(), Fraction())
@@ -104,9 +108,9 @@ def _ratio(stock: int, demand: int, override: float | None) -> Fraction:
             raise ValueError
         ratio = Fraction(str(override)) / 100
     except (ValueError, ZeroDivisionError):
-        raise ValueError("手动比例必须是 0–100 范围内的有效数字。") from None
-    if ratio < 0 or ratio > auto:
-        raise ValueError(f"手动比例必须在 0–{float(auto * 100):.6f}% 内，不得超过自动比例。")
+        raise ValueError("手动比例必须是 0–200 范围内的有效数字。") from None
+    if ratio < 0 or ratio > manual_ratio_limit(stock, demand):
+        raise ValueError(f"手动比例必须在 0–{manual_cap_percent(stock, demand):.2f}% 内，不得超过库存上限或 200%。")
     return ratio
 
 
@@ -138,6 +142,7 @@ def calculate_existing_allocation(
             dispatch_error = str(error)
             notices.append(f"SKU {material}：{dispatch_error}")
         shipped_by_warehouse = {warehouse: 0 for warehouse in plan.warehouses}
+        unmet_total = 0
         for _, source in rows.iterrows():
             store, complete = source["Store"], bool(source["数据完整"])
             target = targets.get(store, 0)
@@ -158,6 +163,8 @@ def calculate_existing_allocation(
                 status = "比例为 0，暂不分配" if ratio == 0 else "比例取整后为 0"
             else:
                 status = "缺货" if actual is not None and actual < target else "跨仓调货" if donor else "正常分配"
+            unmet = max(0, demand - actual) if complete and actual is not None else None
+            unmet_total += unmet or 0
             row = {"Material": material, "商品名称": item["商品名称"], "Store": store,
                    "curstatus": source["curstatus"], "storename": source["storename"], "优先 CDC": preferred[store],
                    "CDC 库存合计": int(item["总库存"]),
@@ -165,9 +172,10 @@ def calculate_existing_allocation(
                    "原始需求量": source["原始需求量"], "需求量": demand if complete else None,
                    "自动比例": item["自动比例"], "实际使用比例": float(ratio),
                    "理论分货量": float(demand * ratio) if complete else None,
-                   "allocation": target if complete else None, "比例缩减量": demand - target if complete else None,
+                   "allocation": target if complete else None, "比例缩减量": max(0, demand - target) if complete else None,
+                   "比例增加量": max(0, target - demand) if complete else None,
                    "实际出库量": actual, "缺货量": target - actual if complete and actual is not None else None,
-                   "未满足需求量": demand - actual if complete and actual is not None else None,
+                   "未满足需求量": unmet,
                    "调货 CDC": donor, "调货数量": None if pending else quantities.get(donor, 0),
                    "最终分配量": actual if complete else None, "状态": status,
                    **{f"{warehouse} 出库": qty for warehouse, qty in quantities.items()}}
@@ -183,10 +191,11 @@ def calculate_existing_allocation(
                  "需求量合计": int(item["需求量合计"]), "缺失记录门店数": missing,
                  "自动比例": item["自动比例"], "实际使用比例": float(ratio),
                  "比例来源": "手动" if material in percentages else "自动", "目标量合计": target_total,
-                 "比例缩减量合计": int(item["需求量合计"]) - target_total,
+                 "比例缩减量合计": max(0, int(item["需求量合计"]) - target_total),
+                 "比例增加量合计": max(0, target_total - int(item["需求量合计"])),
                  "实际出库合计": None if dispatch_error else shipped,
                  "缺货量合计": None if dispatch_error else target_total - shipped,
-                 "未满足需求量合计": None if dispatch_error else int(item["需求量合计"]) - shipped,
+                 "未满足需求量合计": None if dispatch_error else unmet_total,
                  "剩余库存": None if dispatch_error else int(item["总库存"]) - shipped,
                  "状态": "出库待确认" if dispatch_error else "需求数据缺失，暂不分配" if not demands
                          else "存在缺货" if shipped < target_total

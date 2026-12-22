@@ -11,12 +11,12 @@ from gina_sephora.data_io.validation import ValidationResult, validate_uploads
 from gina_sephora.services.workflows import AllocationMode, NEW_STOCK, calculate_for_mode
 
 
-def render_options(mode: AllocationMode) -> tuple[bool, bool]:
+def render_options(mode: AllocationMode) -> tuple[bool, bool, bool]:
     if mode != NEW_STOCK:
         st.info("按 Material 匹配各店需求：Mini + Sales qty − Total Stock − Order Quantity，小于 0 按 0。")
         st.checkbox("启用 DM 加量（现货不使用）", value=False, disabled=True, key="existing_stock_dm_disabled",
                     help="现货不执行 DM 加量；新货页面的 DM 功能继续保留。")
-        return False, False
+        return False, False, False
     use_benchmark = st.checkbox(
         "使用 benchmark 销量分货", key=f"{mode.id}_use_benchmark", persist_state="session",
         on_change=invalidate_page, args=(mode,),
@@ -25,15 +25,22 @@ def render_options(mode: AllocationMode) -> tuple[bool, bool]:
     )
     st.info("当前按 benchmark 的历史销量计算 SOB，并分配各 Material 自己的库存。"
             if use_benchmark else
-            "当前按 Material 自身的历史销量分货。若该货号没有有效销量，将提示暂不分配。")
+            "当前按 Material 自身的历史销量分货。零销量时仅分配已启用的预留量。")
     use_dm = st.checkbox(
         "启用 DM 分配", key=f"{mode.id}_use_dm", persist_state="session",
         on_change=invalidate_page, args=(mode,),
-        help="启用后，SKU DM 使用 315/251，门店 DM 使用 1/0（空白视为 0）。DM 优先从 CDC 库存出库，剩余库存按 SOB 分配；DM 无法全部满足时暂停该 SKU。",
+        help="启用后，SKU DM 使用 315/251，门店 DM 使用 1/0（空白视为 0）。先预留 DM，再预留 Mini，剩余库存按 SOB 分配。",
     )
     if use_dm:
         st.info("DM 已启用：315 对当前全部门店各 1 件；251 仅对门店 DM=1 各 1 件。"
-                "先保障 DM，剩余库存按 SOB 分配；常规与 DM 均扣库存，最终量不重复加 DM。")
+                "DM 和 Mini 的需求叠加计算。")
+    use_mini = st.checkbox(
+        "启用 Mini 预留", value=True, key=f"{mode.id}_use_mini", persist_state="session",
+        on_change=invalidate_page, args=(mode,),
+        help="按实际 Material 和 Store 读取销售文件中的 Mini。旧文件没有 Mini 列时请关闭。",
+    )
+    if use_mini:
+        st.caption("Mini 按实际货号和店号匹配。缺记录或空白按 0 并提示。重复值相同只取一次，不一致则暂停该 SKU。")
     with st.expander("CDC 可分配库存比例与阈值（预留，暂未启用）"):
         st.checkbox("启用仓库库存限制", value=False, disabled=True,
                     key=f"{mode.id}_warehouse_limits_enabled")
@@ -46,7 +53,7 @@ def render_options(mode: AllocationMode) -> tuple[bool, bool]:
                 st.number_input("可分配比例（%）", min_value=0, max_value=100,
                                 value=80 if warehouse == "CDC2" else 100, step=1,
                                 disabled=True, key=f"{mode.id}_{warehouse}_percentage")
-    return use_benchmark, use_dm
+    return use_benchmark, use_dm, use_mini
 
 
 def render_uploads(mode: AllocationMode) -> None:
@@ -56,7 +63,7 @@ def render_uploads(mode: AllocationMode) -> None:
         (left, "master", "1. 库存与门店清单", "选择 SKU & Store List 文件",
          "需要包含 SKU 和 Store list 两个工作表。SKU 的 CDC 库存留空按 0，Total QTY 仍须填写并等于各仓库存之和。"),
         (right, "sales", "2. 门店销售数据", "选择门店销售文件",
-         "需要包含 Material、Store、Sales qty。支持系统导出的 .xls 文本表格。" if mode == NEW_STOCK else
+         "需要包含 Material、Store、Sales qty，启用 Mini 时还需要 Mini 列。支持系统导出的 .xls 文本表格。" if mode == NEW_STOCK else
          "需要 Material、Store、Mini、Sales qty、Total Stock、Order Quantity；支持系统导出的 .xls 文本表格。"),
     ):
         with column:
@@ -108,7 +115,7 @@ def render_allocation_page(mode: AllocationMode) -> None:
         st.write("上传两份文件，先检查并计算门店需求，再按 item 设置比例、计算 CDC 出库并导出。")
     with st.expander("分货规则说明", expanded=True):
         st.markdown(NEW_STOCK_RULES if is_new else EXISTING_STOCK_RULES)
-    use_benchmark, use_dm = render_options(mode)
+    use_benchmark, use_dm, use_mini = render_options(mode)
     render_uploads(mode)
     ready = "master" in state.files and "sales" in state.files
     if not ready:
@@ -122,7 +129,7 @@ def render_allocation_page(mode: AllocationMode) -> None:
         with st.spinner("正在读取并检查文件……"):
             state.validation = validate_uploads(
                 state.files["master"].data, state.files["sales"].data,
-                use_benchmark=use_benchmark, use_dm=use_dm,
+                use_benchmark=use_benchmark, use_dm=use_dm, use_mini=use_mini,
                 existing_stock=not is_new,
             )
     result = state.validation
@@ -145,7 +152,7 @@ def render_allocation_page(mode: AllocationMode) -> None:
 
         try:
             state.allocation = calculate_for_mode(
-                mode, result, use_benchmark=use_benchmark, use_dm=use_dm, on_progress=report_progress,
+                mode, result, use_benchmark=use_benchmark, use_dm=use_dm, use_mini=use_mini, on_progress=report_progress,
                 percentages=state.percentages, existing_plan=state.plan,
             )
         except ValueError as error:

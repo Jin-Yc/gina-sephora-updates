@@ -27,11 +27,11 @@ def render_results(mode: AllocationMode, state: PageState) -> None:
     st.caption((
         "用于按货号核对总库存、实际出库、缺货和各 CDC 剩余库存。"
         "已确认的结果应满足：总库存 = 实际出库合计 + 剩余库存；"
-        "实际出库已包含常规和 DM，最终分配量等于实际出库量。"
-        "DM 需求与实际出库分别展示；DM 无法全部满足时暂停该 SKU。"
+        "实际出库已包含常规、DM 和 Mini，最终分配量等于实际出库量。"
+        "门店预留量无法全部满足时暂停该 SKU。"
     ) if mode == NEW_STOCK else (
         "需求量为负时按 0；比例缩减量是按比例主动减少的数量，缺货量是目标量中受 CDC 限制未能出库的数量。"
-        "未满足需求量包含这两部分。已确认结果满足：总库存 = 实际出库合计 + 剩余库存。"
+        "比例增加量是目标超出需求的部分。未满足需求量按各店原需求与实际出库的差额计算，最低为 0。已确认结果满足：总库存 = 实际出库合计 + 剩余库存。"
         "缺失需求不计入需求合计；现货不使用 benchmark、SOB 或 DM 加量。"
     ))
     st.dataframe(allocation.summary, hide_index=True, width="stretch", alt="SKU 分货汇总",
@@ -56,7 +56,7 @@ def render_results(mode: AllocationMode, state: PageState) -> None:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             on_click="ignore", key=f"{mode.id}_download_allocation_details",
         )
-        st.caption("导出包含 benchmark、SOB、常规目标与实际出库、DM 需求与实际出库及最终量。"
+        st.caption("导出包含 benchmark、SOB、常规目标与实际出库、DM 和已启用的 Mini 需求与实际出库及最终量。"
                    "兼容列“DM 加量”表示已包含在实际出库中的 DM 实际数量，不可再次相加。"
                    if mode == NEW_STOCK else
                    "导出包含各店需求公式字段、自动及实际比例、目标量、比例缩减、实际出库、CDC 缺货和缺失数据状态。")

@@ -103,7 +103,33 @@ class ExistingStockTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 prepare_existing_stock(validation)
 
-    def test_backend_rejects_overrides_above_auto_and_invalid_values(self):
+    def test_manual_increase_stock_and_double_demand_limits(self):
+        from gina_sephora.domain.existing_stock import manual_cap_percent
+        self.assertEqual(166.66, manual_cap_percent(5, 3))
+        self.assertEqual(200, manual_cap_percent(30, 10))
+        for stock, cap in [(15, 150), (25, 200)]:
+            plan = self.plan(items=[["A", "A", stock, stock, 0, 0]])
+            self.assertEqual(10, calculate_existing_allocation(plan).summary.iloc[0]["目标量合计"])
+            result = calculate_existing_allocation(plan, percentages={"A": cap})
+            summary = result.summary.iloc[0]
+            self.assertEqual(cap // 10, summary["实际出库合计"])
+            self.assertEqual(stock - cap // 10, summary["剩余库存"])
+            self.assertEqual(0, summary["比例缩减量合计"])
+            self.assertEqual(cap // 10 - 10, summary["比例增加量合计"])
+            self.assertEqual(0, summary["未满足需求量合计"])
+            with self.assertRaises(ValueError):
+                calculate_existing_allocation(plan, percentages={"A": cap + 0.01})
+        self.assertEqual({"001": 2, "002": 4}, demand_targets({"001": 1, "002": 3}, Fraction(3, 2)))
+
+    def test_extra_units_do_not_offset_another_stores_unmet_demand(self):
+        plan = self.plan(items=[["A", "A", 20, 10, 5, 5]])
+        with patch("gina_sephora.domain.existing_stock.dispatch_warehouses",
+                   return_value=({"001": {"CDC2": 10}, "002": {"CDC3": 2}}, [])):
+            result = calculate_existing_allocation(plan, percentages={"A": 200})
+        self.assertEqual(2, result.summary.iloc[0]["未满足需求量合计"])
+        self.assertEqual(8, result.summary.iloc[0]["缺货量合计"])
+
+    def test_backend_rejects_overrides_above_stock_and_invalid_values(self):
         plan = self.plan()
         for value in [80.01, 100, -1, float("nan"), float("inf"), True]:
             with self.subTest(value=value), self.assertRaises(ValueError):
@@ -229,6 +255,24 @@ class ExistingStockUITests(unittest.TestCase):
         self.assertIsNone(self.state.plan)
         self.assertIsNone(self.state.allocation)
         self.assertFalse(self.app.download_button)
+
+    def test_manual_double_demand_in_table_and_excel(self):
+        table = self.app.data_editor[0].value
+        self.assertEqual([80, 200], table["手动上限"].tolist())
+        self.edit({0: 120, 1: 200})
+        self.assertEqual({"A": 80, "B": 200}, self.state.percentages)
+        self.calculate()
+        self.assertEqual([8, 20], self.state.allocation.summary["目标量合计"].tolist())
+        book = load_workbook(BytesIO(self.state.excel), read_only=True)
+        header, *rows = book.active.values
+        row = next(row for row in rows if row[0] == "B")
+        self.assertEqual(2, row[header.index("实际使用比例")])
+        self.assertEqual(6, row[header.index("比例增加量")])
+        self.assertEqual(0, row[header.index("未满足需求量")])
+        book.close()
+        self.edit({1: None})
+        self.calculate()
+        self.assertEqual([8, 10], self.state.allocation.summary["目标量合计"].tolist())
 
     def test_native_table_bulk_and_repeated_edits_cap_and_restore_automatic(self):
         from gina_sephora.ui.existing_stock_controls import MANUAL_COLUMN

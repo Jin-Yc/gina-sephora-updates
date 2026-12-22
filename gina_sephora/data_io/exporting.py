@@ -47,7 +47,7 @@ def details_to_excel(details: pd.DataFrame) -> bytes:
     integer_columns = {"allocation", "实际出库量", "缺货量", "调货数量", "基础 allocation",
                        "SKU DM", "门店 DM", "DM 加量", "最终分配量", "DM 需求", "DM 实际出库", "常规实际出库"}
     integer_columns.update(column for column in columns if column.endswith(" 出库"))
-    integer_columns.update({"Mini", "Total Stock", "Order Quantity", "原始需求量", "需求量", "比例缩减量", "未满足需求量"})
+    integer_columns.update({"Mini", "Total Stock", "Order Quantity", "原始需求量", "需求量", "比例缩减量", "比例增加量", "未满足需求量"})
 
     for row_number, values in enumerate(details.itertuples(index=False, name=None), start=2):
         for column_number, value in enumerate(values, start=1):
@@ -62,7 +62,7 @@ def details_to_excel(details: pd.DataFrame) -> bytes:
                 # beginning with '='. User data must not become an Excel formula.
                 cell.data_type = "s"
             column = columns[column_number - 1]
-            if column == "CDC 库存合计":
+            if column in {"CDC 库存合计", "Mini 需求", "Mini 实际出库"}:
                 cell.number_format = "#,##0"
             elif column in {"SOB", "自动比例", "实际使用比例"}:
                 cell.number_format = "0.00%"

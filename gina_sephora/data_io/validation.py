@@ -245,11 +245,11 @@ def _read_sales(data: bytes) -> pd.DataFrame:
         width = len(rows[0])
         if any(len(row) > width for row in rows):
             raise ValueError("销售表格有行的列数超过表头，请检查导出文件。")
-        return pd.DataFrame(rows)
+        return pd.DataFrame([row + [""] * (width - len(row)) for row in rows])
     raise ValueError("无法识别销售文件的文本编码，请重新导出为 Excel 或 UTF-16 表格。")
 
 
-def _validate_sales(data: bytes, result: ValidationResult, *, use_benchmark=False, use_dm=False,
+def _validate_sales(data: bytes, result: ValidationResult, *, use_benchmark=False, use_dm=False, use_mini=False,
                     existing_stock=False):
     raw = _read_sales(data)
     required = ["Material", "Store", "Sales qty"]
@@ -261,8 +261,12 @@ def _validate_sales(data: bytes, result: ValidationResult, *, use_benchmark=Fals
             )
             if "material description" in raw.iloc[0].map(_label).values:
                 required.append("Material Description")
+    elif use_mini:
+        required.append("Mini")
     sales = _prepare(raw, required, "销售数据", result)
     if sales is None or sales.empty:
+        if use_mini and sales is None:
+            result.warnings.append("启用 Mini 预留需要销售文件包含 Mini 列。旧文件可关闭此选项后重新检查。")
         return
     _check_ids(sales, ["Material", "Store"], "销售数据", result)
     if existing_stock:
@@ -289,10 +293,13 @@ def _validate_sales(data: bytes, result: ValidationResult, *, use_benchmark=Fals
         source_column = "benchmark" if use_benchmark else "Material"
         if source_column not in sku:
             return
-        outside = ~sales["Material"].isin(sku[source_column]) | ~sales["Store"].isin(stores["store"])
+        in_scope = sales["Material"].isin(sku[source_column])
+        if use_mini:
+            in_scope |= sales["Material"].isin(sku["Material"])
+        outside = ~in_scope | ~sales["Store"].isin(stores["store"])
         if outside.any():
             result.warnings.append(
-                f"销售数据中有 {int(outside.sum())} 条记录的货号不在当前{source_column}销量来源范围内，"
+                f"销售数据中有 {int(outside.sum())} 条记录的货号不在当前分货范围内，"
                 "或店号不在门店清单中，仅提示范围差异。"
             )
 
@@ -310,17 +317,17 @@ def _check_existing_signed_quantity(sales, column, result):
 
 
 def validate_uploads(master_data: bytes, sales_data: bytes, *, use_benchmark=False, use_dm=False,
-                     existing_stock=False) -> ValidationResult:
+                     existing_stock=False, use_mini=False) -> ValidationResult:
     if existing_stock:
-        use_benchmark = use_dm = False
+        use_benchmark = use_dm = use_mini = False
     result = ValidationResult()
-    for title, validator, data in (
-        ("库存与门店清单", _validate_master, master_data),
-        ("销售数据", _validate_sales, sales_data),
+    for title, validator, data, options in (
+        ("库存与门店清单", _validate_master, master_data, {}),
+        ("销售数据", _validate_sales, sales_data, {"use_mini": use_mini}),
     ):
         try:
             validator(data, result, use_benchmark=use_benchmark, use_dm=use_dm,
-                      existing_stock=existing_stock)
+                      existing_stock=existing_stock, **options)
         except Exception as error:
             result.errors.append(f"{title}读取失败：{str(error)[:200]}")
     return result

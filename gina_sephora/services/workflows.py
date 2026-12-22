@@ -20,7 +20,7 @@ EXISTING_STOCK = AllocationMode("existing_stock", "现货分货", True)
 
 def calculate_for_mode(
     mode: AllocationMode, result: ValidationResult, *,
-    use_benchmark: bool = False, use_dm: bool = False,
+    use_benchmark: bool = False, use_dm: bool = False, use_mini: bool = False,
     on_progress: Callable[[int, int, str], None] | None = None,
     percentages: dict[str, float] | None = None,
     existing_plan: ExistingStockPlan | None = None,
@@ -37,6 +37,6 @@ def calculate_for_mode(
         raise ValueError("不支持的分货模式。")
     return calculate_allocation(
         result.tables["SKU"], result.tables["Store list"], result.tables["销售数据"],
-        result.warehouses, use_benchmark=use_benchmark, use_dm=use_dm,
+        result.warehouses, use_benchmark=use_benchmark, use_dm=use_dm, use_mini=use_mini,
         on_progress=on_progress,
     )
