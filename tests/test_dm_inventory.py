@@ -24,6 +24,24 @@ def fixture(stock=100, dm=315):
 
 
 class DMInventoryTests(unittest.TestCase):
+    def test_sku_dm_counts_eligible_stores_per_material_including_paused_and_export(self):
+        sku, stores, sales = fixture(stock=1, dm=251)
+        sku = pd.concat([sku, sku.assign(Material="B", DM=315)], ignore_index=True)
+        result = calculate_allocation(sku, stores, sales, ["CDC2", "CDC3"], use_dm=True)
+        self.assertEqual([2, 3], result.summary["SKU DM"].tolist())
+        self.assertEqual([0, 0], result.summary["DM 实际出库合计"].tolist())
+        expected = [2, 2, 2, 3, 3, 3]
+        self.assertEqual(expected, result.details["SKU DM"].tolist())
+        book = load_workbook(BytesIO(details_to_excel(result.details)), read_only=True)
+        header, *rows = book.active.values
+        self.assertEqual(expected, [row[header.index("SKU DM")] for row in rows])
+        book.close()
+        stores.loc[0, "DM"] = 0
+        updated = calculate_allocation(sku, stores, sales, ["CDC2", "CDC3"], use_dm=True)
+        self.assertEqual([1, 3], updated.summary["SKU DM"].tolist())
+        self.assertEqual([1, 1, 1], updated.details["SKU DM"].tolist()[:3])
+        self.assertTrue(self.calculate(enabled=False).details["SKU DM"].eq(0).all())
+
     def calculate(self, stock=100, dm=315, *, enabled=True, **kwargs):
         sku, stores, sales = fixture(stock, dm)
         return calculate_allocation(sku, stores, sales, ["CDC2", "CDC3"], use_dm=enabled, **kwargs)

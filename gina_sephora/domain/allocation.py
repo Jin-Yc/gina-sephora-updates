@@ -402,6 +402,6 @@ def calculate_allocation(
         if on_progress:
             on_progress(number, len(sku), material)
     details, summary = apply_dm_adjustment(
-        pd.DataFrame(details), pd.DataFrame(summary), sku, stores, enabled=use_dm,
+        pd.DataFrame(details), pd.DataFrame(summary), stores, enabled=use_dm,
     )
     return AllocationResult(details, summary, new_stores, notices)

@@ -1,3 +1,3 @@
 """Increase this version before publishing a business-code update."""
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.5.1"

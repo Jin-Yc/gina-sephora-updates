@@ -45,19 +45,17 @@ def dm_requirements(sku, stores, *, enabled=False) -> dict[str, dict[str, int]]:
                        for store in stores["store"]} for material, rule in sku_dm.items()}
 
 
-def apply_dm_adjustment(details, summary, sku, stores, *, enabled=False):
+def apply_dm_adjustment(details, summary, stores, *, enabled=False):
     """Attach DM metadata after the shared inventory-backed dispatch, never add units."""
     details, summary = details.copy(), summary.copy()
-    sku_dm = _dm_values(sku, "Material", {0, 251, 315}) if enabled else (
-        dict(zip(sku["Material"], sku["DM"])) if "DM" in sku else {}
-    )
+    # Each eligible store requires one unit, even when dispatch is paused.
+    summary["SKU DM"] = summary["DM 需求合计"]
     store_dm = _dm_values(stores, "store", {0, 1}) if enabled else (
         dict(zip(stores["store"], stores["DM"])) if "DM" in stores else {}
     )
-    details["SKU DM"] = details["Material"].map(sku_dm).replace("", 0).fillna(0)
+    details["SKU DM"] = details["Material"].map(summary.set_index("Material")["SKU DM"])
     details["门店 DM"] = details["Store"].map(store_dm).replace("", 0).fillna(0)
     # Retain the former column for existing exports, now explicitly actual DM shipments.
     details["DM 加量"] = details["DM 实际出库"]
-    summary["SKU DM"] = summary["Material"].map(sku_dm).replace("", 0).fillna(0)
     summary["DM 加量合计"] = summary["DM 实际出库合计"]
     return details, summary
