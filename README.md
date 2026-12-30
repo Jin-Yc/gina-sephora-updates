@@ -67,7 +67,7 @@ IDE 的 Python 解释器选择 `.venv\Scripts\python.exe`，无需手动激活�
 - benchmark 分货模式还需要 benchmark 列（兼容 SOB benchmark 表头），每行都必须填写。
   不勾选时 benchmark 列可以没有或留空。多个不同 Material 可以共用一个 benchmark。
 - Store list 表需要 store、curstatus、storename、cdc；销售数据需要 Material、Store、Sales qty。
-- DM 开启时 SKU 与 Store list 都需要 DM 列：SKU 允许 315、251、0，门店允许 1、0，空白均视为 0。
+- DM 开启时 SKU 与 Store list 都需要 DM 列：SKU 允许实际全部门店数、DM=1 的门店数、315、251、0，门店允许 1、0，空白均视为 0。
   DM 关闭时可以不提供 DM 列，DM 内容不参与规则校验。
 - 工作表名、列名忽略大小写和首尾空白，额外字段不会影响检查。
 - 检查关键字段空白、重复货号或店号、数字有效性、非负整数库存。
@@ -98,7 +98,7 @@ IDE 的 Python 解释器选择 `.venv\Scripts\python.exe`，无需手动激活�
 
 ## DM 与库存限制（新货）
 
-- SKU DM=315：当前全部门店各 1 件；DM=251：仅门店 DM=1 各 1 件。按各 Material 独立计算，benchmark 不共享库存。
+- SKU DM 填全部门店数或 DM=1 的门店数，所选范围每店各 1 件。兼容旧代码 315（全部店）和 251（指定店），与实际数量冲突时按实际数量并提示。按各 Material 独立计算，benchmark 不共享库存。
 - Mini 取销售文件实际 Material + Store 的非负整数。缺记录或空白按 0 并提示，重复值相同只取一次，不一致或无效则暂停对应 SKU。
 - 先保障 DM，再叠加每店 Mini，用剩余可分配库存按 SOB 计算常规目标；DM、Mini 与常规共同遵守优先 CDC＋最多一个其他 CDC。
 - 库存不足或 CDC 限制使门店预留量无法全部满足时，整个 SKU 暂停，库存保留，不发布部分出库。

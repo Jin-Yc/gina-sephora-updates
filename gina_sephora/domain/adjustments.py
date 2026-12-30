@@ -35,14 +35,28 @@ def _dm_values(frame, key, allowed):
     return dict(zip(frame[key], numeric.astype(int)))
 
 
+def dm_rules(total: int, flagged: int) -> tuple[dict[int, str], dict[int, str]]:
+    """Current counts override legacy codes. Equal store sets have no conflict."""
+    rules = {251: "flagged", 315: "all", flagged: "flagged", total: "all", 0: "none"}
+    conflicts = {}
+    if total == 251 and flagged != total:
+        conflicts[251] = (f"SKU DM=251 与旧模板规则冲突。本次按全部 251 家店分配。"
+                          f"如只分给 DM=1 的门店，请填写 {flagged}。")
+    if flagged == 315 and total != flagged:
+        conflicts[315] = (f"SKU DM=315 与旧模板规则冲突。本次只分给 DM=1 的 315 家店。"
+                          f"如需分给全部门店，请填写 {total}。")
+    return rules, conflicts
+
+
 def dm_requirements(sku, stores, *, enabled=False) -> dict[str, dict[str, int]]:
     """DM is a mandatory one-unit demand, reserved before normal SOB allocation."""
     if not enabled:
         return {material: {store: 0 for store in stores["store"]} for material in sku["Material"]}
-    sku_dm = _dm_values(sku, "Material", {0, 251, 315})
     store_dm = _dm_values(stores, "store", {0, 1})
-    return {material: {store: int(rule == 315 or (rule == 251 and store_dm[store] == 1))
-                       for store in stores["store"]} for material, rule in sku_dm.items()}
+    rules, _ = dm_rules(len(store_dm), sum(store_dm.values()))
+    sku_dm = _dm_values(sku, "Material", set(rules))
+    return {material: {store: int(rules[code] == "all" or (rules[code] == "flagged" and flag == 1))
+                       for store, flag in store_dm.items()} for material, code in sku_dm.items()}
 
 
 def apply_dm_adjustment(details, summary, stores, *, enabled=False):

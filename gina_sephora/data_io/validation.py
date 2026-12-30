@@ -7,6 +7,8 @@ import unicodedata
 
 import pandas as pd
 
+from gina_sephora.domain.adjustments import dm_rules
+
 
 @dataclass
 class ValidationResult:
@@ -180,8 +182,8 @@ def _validate_master(data: bytes, result: ValidationResult, *, use_benchmark=Fal
                 result.warehouses = [column for column in sku if re.fullmatch(r"CDC\d+", column)]
                 _check_ids(sku, ["Material"], "SKU", result)
                 _check_unique(sku, "Material", "SKU", result)
-                if "DM" in sku:
-                    _check_dm(sku, "SKU", {0, 251, 315}, result, check=use_dm)
+                if "DM" in sku and not use_dm:
+                    _check_dm(sku, "SKU", set(), result, check=False)
                 if "benchmark" in sku:
                     sku["benchmark"] = sku["benchmark"].map(_identifier)
                     if use_benchmark:
@@ -213,6 +215,14 @@ def _validate_master(data: bytes, result: ValidationResult, *, use_benchmark=Fal
                     if unknown.any():
                         names = "、".join(sorted(stores.loc[unknown, "cdc"].unique()))
                         result.errors.append(f"Store list 中的优先仓库没有对应库存列：{names}。")
+    if use_dm and not existing_stock and "SKU" in result.tables and "Store list" in result.tables:
+        sku, stores = result.tables["SKU"], result.tables["Store list"]
+        if not sku.empty and not stores.empty and "DM" in sku and "DM" in stores:
+            rules, conflicts = dm_rules(len(stores), int(stores["DM"].eq(1).sum()))
+            _check_dm(sku, "SKU", set(rules), result)
+            for code, message in conflicts.items():
+                if sku["DM"].eq(code).any():
+                    result.warnings.append(message)
 
 
 def _read_sales(data: bytes) -> pd.DataFrame:

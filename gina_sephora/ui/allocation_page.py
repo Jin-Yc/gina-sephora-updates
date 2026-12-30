@@ -29,10 +29,10 @@ def render_options(mode: AllocationMode) -> tuple[bool, bool, bool]:
     use_dm = st.checkbox(
         "启用 DM 分配", key=f"{mode.id}_use_dm", persist_state="session",
         on_change=invalidate_page, args=(mode,),
-        help="启用后，SKU DM 使用 315/251，门店 DM 使用 1/0（空白视为 0）。先预留 DM，再预留 Mini，剩余库存按 SOB 分配。",
+        help="启用后，SKU DM 填全部门店数或 DM=1 的门店数，门店 DM 使用 1/0（空白视为 0）。先预留 DM，再预留 Mini，剩余库存按 SOB 分配。",
     )
     if use_dm:
-        st.info("DM 已启用：315 对当前全部门店各 1 件；251 仅对门店 DM=1 各 1 件。"
+        st.info("DM 已启用：SKU DM 填全部门店数时每店 1 件，填 DM=1 的门店数时仅这些店各 1 件。"
                 "DM 和 Mini 的需求叠加计算。")
     use_mini = st.checkbox(
         "启用 Mini 预留", value=True, key=f"{mode.id}_use_mini", persist_state="session",
@@ -103,7 +103,7 @@ def render_validation(result: ValidationResult, *, use_dm: bool) -> None:
     if not result.errors and use_dm:
         stores = result.tables["Store list"]
         st.caption(f"当前门店共 {len(stores)} 家，其中 DM special 门店 {int(stores['DM'].eq(1).sum())} 家。"
-                   "315/251 是规则类型，实际加量以当前门店清单及 DM 标记为准。")
+                   "实际门店数优先于旧模板代码 315 和 251。")
 
 
 def render_allocation_page(mode: AllocationMode) -> None:
